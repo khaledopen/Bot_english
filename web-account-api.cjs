@@ -315,6 +315,20 @@ function createAccountApi(store, tutor, options) {
         }
         throw missing();
       }
+      // Message à tous les utilisateurs Telegram (admin uniquement, confirmation obligatoire)
+      if (route === 'broadcast') {
+        if (req.method !== 'POST') throw new WebError(405, 'Méthode indisponible.');
+        const account = await requireAccount(req);
+        if (!isAdmin(account)) throw missing();
+        if (typeof options.broadcast !== 'function') throw new WebError(503, 'Le bot Telegram n’est pas disponible.');
+        const body = await parseBody(req, 16384);
+        const text = String(body.text || '').trim();
+        if (text.length < 5 || text.length > 3500) throw bad('Le message doit faire entre 5 et 3 500 caractères.');
+        const { rows } = await store.query('SELECT telegram_id, first_name FROM englishmate_private.telegram_users ORDER BY first_seen NULLS FIRST');
+        if (Number(body.confirm) !== rows.length) throw new WebError(409, `Confirme l’envoi à ${rows.length} utilisateur(s).`);
+        try { return reply(res, 200, await options.broadcast(text, rows)); }
+        catch (error) { throw new WebError(error.status || 502, error.status ? error.message : 'L’envoi Telegram a échoué.'); }
+      }
       if (req.method !== 'POST') throw new WebError(405, 'Méthode indisponible.');
       const body = await parseBody(req, route === 'turn' ? Math.ceil(LIMIT_AUDIO / 3) * 4 + 4096 : 8192);
       if (route === 'delete-account') {

@@ -98,7 +98,45 @@ const PORT = process.env.PORT || 3000;
 const accountStore = createAccountStore((process.env.WEB_DATABASE_URL || process.env.ADMIN_DATABASE_URL || '').trim());
 const accountApi = createAccountApi(accountStore, tutor, {
   secure: process.env.RENDER === 'true' || process.env.WEB_LOCAL_HTTP !== 'true',
+  broadcast: (text, users) => broadcastToTelegram(text, users),
 });
+
+// Message à tous les utilisateurs Telegram, envoyé par le bot avec notification.
+// {prénom} est remplacé par le prénom de chacun ; au plus ~20 messages par seconde (limite Telegram : 30).
+let broadcasting = null;
+let lastBroadcast = { text: '', at: 0 };
+async function broadcastToTelegram(text, users) {
+  if (broadcasting) throw Object.assign(new Error('Un envoi est déjà en cours.'), { status: 409 });
+  if (lastBroadcast.text === text && Date.now() - lastBroadcast.at < 3600000) throw Object.assign(new Error('Ce message a déjà été envoyé il y a moins d’une heure.'), { status: 409 });
+  const result = { total: users.length, sent: 0, blocked: 0, failed: 0 };
+  broadcasting = result;
+  const extra = Markup.inlineKeyboard([
+    [Markup.button.callback('💬 Parler avec Nova', 'chat_start')],
+    [Markup.button.callback('🎚️ Changer de niveau', 'level_menu')],
+  ]);
+  try {
+    for (const user of users) {
+      const name = escapeHtml(String(user.first_name || '').trim() || 'toi');
+      const html = escapeHtml(text).replace(/\{prénom\}|\{prenom\}/gi, name);
+      let attempt = 0;
+      while (true) {
+        try { await bot.telegram.sendMessage(user.telegram_id, html, { parse_mode: 'HTML', ...extra }); result.sent++; break; }
+        catch (error) {
+          const code = error?.response?.error_code;
+          const wait = error?.response?.parameters?.retry_after;
+          if (code === 429 && attempt++ < 3) { await new Promise(done => setTimeout(done, ((Number(wait) || 1) + 1) * 1000)); continue; }
+          if (code === 403 || code === 400) result.blocked++; // bot bloqué ou conversation supprimée
+          else { result.failed++; console.warn('Diffusion : échec pour', user.telegram_id, error?.message); }
+          break;
+        }
+      }
+      await new Promise(done => setTimeout(done, 50));
+    }
+    lastBroadcast = { text, at: Date.now() };
+    console.log(`📣 Diffusion terminée : ${result.sent} envoyés, ${result.blocked} indisponibles, ${result.failed} échecs sur ${result.total}`);
+    return result;
+  } finally { broadcasting = null; }
+}
 const server = http.createServer(async (req, res) => {
   const pathname = (req.url || '/').split('?')[0];
   if (pathname.startsWith('/api/account/')) {
@@ -264,6 +302,17 @@ Choisis ton niveau ou commence dès maintenant en m'envoyant un message (texte o
 bot.command(['level', 'niveau'], async (ctx) => {
   await restoreUserLevel(ctx.from.id, loadSavedLevel);
   await ctx.reply('🎯 Sélectionne ton niveau actuel d\'anglais :', levelChoices(getUserSession(ctx.from.id).level));
+});
+
+// Bouton « Parler avec Nova » (message envoyé à tous) : nouvelle conversation au niveau de l'utilisateur
+bot.action('chat_start', async (ctx) => {
+  await ctx.answerCbQuery();
+  await restoreUserLevel(ctx.from.id, loadSavedLevel);
+  const level = getUserSession(ctx.from.id).level;
+  const opener = startLevelConversation(ctx.from.id, level);
+  await sendTutorText(ctx, opener, { button: false });
+  const voiceBuffer = await generateSpeech(spokenOpener(opener), speechOptions(level));
+  if (!await sendNovaVoice(ctx, voiceBuffer, 'nova.mp3', { button: true })) await ctx.reply('🎚️ Tu peux changer de niveau à tout moment :', levelButton(level));
 });
 
 // Bouton « Niveau » d'un message de Nova : les trois niveaux s'affichent sous ce message
