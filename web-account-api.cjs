@@ -1,3 +1,4 @@
+const mail = require('./web-account-mail.cjs');
 const { randomUUID } = require('node:crypto');
 const { createAuth, isAdmin, normalizeUsername, publicAccount, WebError } = require('./web-account-auth.cjs');
 const { describeFailure } = require('./admin-postgres.cjs');
@@ -197,6 +198,14 @@ function createAccountApi(store, tutor, options) {
       const forwarded = req.headers['x-forwarded-for'];
       const address = typeof forwarded === 'string' ? forwarded.split(',').at(-1).trim() : req.socket.remoteAddress;
       throttle(`ip:${address}`, 180, 60000);
+      // Lien de désinscription des e-mails d'annonce (sans connexion ; POST pour le désabonnement en un clic)
+      if (route === 'unsubscribe') {
+        throttle(`unsubscribe:${address}`, 20, 60000);
+        const accountId = mail.readUnsubscribeToken(url.searchParams.get('t'));
+        if (accountId) await store.query('UPDATE englishmate_web.accounts SET email_optout = true WHERE id = $1', [accountId]);
+        res.writeHead(accountId ? 200 : 400, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+        return res.end(req.method === 'POST' ? '' : mail.unsubscribePage(Boolean(accountId)));
+      }
       if (publicRoutes.has(route)) {
         if (req.method !== 'POST') throw new WebError(405, 'Méthode indisponible.');
         const body = await parseBody(req, route === 'supabase-session' ? 12288 : 4096);
@@ -250,6 +259,7 @@ function createAccountApi(store, tutor, options) {
           if (!isAdmin(account)) throw missing();
           const totals = await store.query(`SELECT
             (SELECT count(*)::int FROM englishmate_web.accounts) AS users,
+            (SELECT count(*)::int FROM englishmate_web.accounts WHERE NOT email_optout AND username LIKE '%@%') AS email_recipients,
             (SELECT count(*)::int FROM englishmate_web.accounts WHERE preferences IS NOT NULL) AS onboarded,
             (SELECT count(*)::int FROM englishmate_web.accounts WHERE created_at >= now() - interval '1 day') AS new_today,
             (SELECT count(*)::int FROM englishmate_web.accounts WHERE created_at >= now() - interval '7 days') AS new_week,
@@ -297,7 +307,7 @@ function createAccountApi(store, tutor, options) {
               telegram = { users: total, new_today: null, new_week: null, active_today: null, active_week: null, messages: null, voice_messages: null, signups: [], latest: [] };
             } catch {}
           }
-          return reply(res, 200, { ...totals.rows[0], telegram, signups: signups.rows, latest: latest.rows });
+          return reply(res, 200, { ...totals.rows[0], email_ready: mail.mailConfigured(), telegram, signups: signups.rows, latest: latest.rows });
         }
         if (route === 'dashboard') {
           const stats = await store.query(`SELECT
@@ -314,6 +324,22 @@ function createAccountApi(store, tutor, options) {
           return reply(res, 200, { ...stats.rows[0], activity: activity.rows });
         }
         throw missing();
+      }
+      // E-mail à tous les inscrits du site (admin uniquement, confirmation obligatoire, désinscrits exclus)
+      if (route === 'broadcast-email') {
+        if (req.method !== 'POST') throw new WebError(405, 'Méthode indisponible.');
+        const account = await requireAccount(req);
+        if (!isAdmin(account)) throw missing();
+        const body = await parseBody(req, 16384);
+        const subject = String(body.subject || '').trim();
+        const text = String(body.text || '').trim();
+        if (subject.length < 3 || subject.length > 120) throw bad('L’objet doit faire entre 3 et 120 caractères.');
+        if (text.length < 5 || text.length > 3500) throw bad('Le message doit faire entre 5 et 3 500 caractères.');
+        const { rows } = await store.query(`SELECT id, username AS email FROM englishmate_web.accounts
+          WHERE NOT email_optout AND username LIKE '%@%' ORDER BY created_at`);
+        if (Number(body.confirm) !== rows.length) throw new WebError(409, `Confirme l’envoi à ${rows.length} inscrit(s).`);
+        try { return reply(res, 200, await mail.broadcastMail(subject, text, rows)); }
+        catch (error) { throw new WebError(error.status && error.status < 500 ? error.status : 503, error.message || 'L’envoi des e-mails a échoué.'); }
       }
       // Message à tous les utilisateurs Telegram (admin uniquement, confirmation obligatoire)
       if (route === 'broadcast') {

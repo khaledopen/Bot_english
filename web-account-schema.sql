@@ -59,3 +59,6 @@ UPDATE englishmate_web.conversations c SET level = coalesce(a.preferences->>'lev
 -- Vocal de l'utilisateur, pour pouvoir le réécouter plus tard
 ALTER TABLE englishmate_web.turns ADD COLUMN IF NOT EXISTS voice bytea;
 ALTER TABLE englishmate_web.turns ADD COLUMN IF NOT EXISTS voice_type text;
+
+-- Désinscription des e-mails d'annonce
+ALTER TABLE englishmate_web.accounts ADD COLUMN IF NOT EXISTS email_optout boolean NOT NULL DEFAULT false;
