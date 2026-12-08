@@ -383,7 +383,7 @@ ${LEVEL_STRUCTURES[level]}`;
 // ——— Voix de Nova ———
 // 1) Voix naturelle Groq Orpheus (même clé que le chat) ; 2) repli automatique sur la synthèse Google si elle échoue.
 const NOVA_VOICE = (process.env.NOVA_VOICE || 'hannah').toLowerCase();
-const NOVA_TTS = (process.env.NOVA_TTS || 'groq').toLowerCase();
+const NOVA_TTS = (process.env.NOVA_TTS || 'google').toLowerCase();
 const PAUSE_BETWEEN_SENTENCES = { beginner: .45, intermediate: .25, advanced: .12 };
 
 function speechText(textToSpeak) {
