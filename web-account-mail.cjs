@@ -112,4 +112,13 @@ function unsubscribePage(ok) {
 <p><a href="${SITE_URL}" style="color:#274cee;font-weight:bold">Retour à EnglishMate AI</a></p></main></body></html>`;
 }
 
-module.exports = { broadcastMail, mailConfigured, readUnsubscribeToken, renderMail, unsubscribePage };
+// E-mail à un seul inscrit (message personnel de l'admin, ex. anniversaire)
+async function sendOneMail(recipient, subject, text) {
+  if (!mailConfigured()) throw Object.assign(new Error('Ajoute BREVO_API_KEY et BREVO_SENDER_EMAIL dans les variables Render pour envoyer des e-mails.'), { status: 503 });
+  try { await sendMail(recipient.email, subject, text, recipient.id); }
+  catch (error) { throw Object.assign(new Error(error.status === 401 ? 'Clé Brevo refusée.' : `Brevo a refusé l’envoi : ${error.message}`), { status: error.status === 401 ? 503 : 502 }); }
+  console.log('📧 E-mail personnel envoyé à un inscrit');
+  return { sent: 1, email: recipient.email };
+}
+
+module.exports = { broadcastMail, sendOneMail, mailConfigured, readUnsubscribeToken, renderMail, unsubscribePage };

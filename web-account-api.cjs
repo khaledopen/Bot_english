@@ -325,6 +325,24 @@ function createAccountApi(store, tutor, options) {
         }
         throw missing();
       }
+      // E-mail personnel à un inscrit précis (admin uniquement)
+      if (route === 'email-one') {
+        if (req.method !== 'POST') throw new WebError(405, 'Méthode indisponible.');
+        const account = await requireAccount(req);
+        if (!isAdmin(account)) throw missing();
+        const body = await parseBody(req, 16384);
+        const email = String(body.email || '').trim().toLowerCase();
+        const subject = String(body.subject || '').trim();
+        const text = String(body.text || '').trim();
+        if (subject.length < 3 || subject.length > 120) throw bad('L’objet doit faire entre 3 et 120 caractères.');
+        if (text.length < 5 || text.length > 3500) throw bad('Le message doit faire entre 5 et 3 500 caractères.');
+        const { rows } = await store.query('SELECT id, username AS email, email_optout FROM englishmate_web.accounts WHERE lower(username) = $1', [email]);
+        if (!rows[0]) throw new WebError(404, 'Aucun inscrit avec cette adresse.');
+        if (rows[0].email_optout) throw new WebError(409, 'Cet inscrit s’est désinscrit des e-mails.');
+        throttle(`email-one:${account.id}`, 10, 3600000);
+        try { return reply(res, 200, await mail.sendOneMail(rows[0], subject, text)); }
+        catch (error) { throw new WebError(error.status || 502, error.message); }
+      }
       // E-mail à tous les inscrits du site (admin uniquement, confirmation obligatoire, désinscrits exclus)
       if (route === 'broadcast-email') {
         if (req.method !== 'POST') throw new WebError(405, 'Méthode indisponible.');
